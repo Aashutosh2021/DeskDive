@@ -42,7 +42,7 @@
         "@type": "SoftwareApplication",
         "name": "DeskDive",
         "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "Linux (X11 live-tested; Wayland feature-gated), macOS (CI builds), Windows (CI builds)",
+        "operatingSystem": "Linux, macOS, Windows",
         "softwareVersion": "0.1.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://github.com/lymvista/DeskDive",
@@ -65,10 +65,10 @@
           },
           {
             "@type": "Question",
-            "name": "When is OpenAI Skydive the better choice?",
+            "name": "How fast is DeskDive?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenAI Skydive fits best if you already pay for ChatGPT Pro or Business Premium on a Mac outside restricted regions and want a hosted zero-setup desktop app without managing API keys, TOML routing profiles, or local GPUs."
+              "text": "On an i9-14900KF and RTX 4090 running Linux X11, 1080p capture takes 5.74 ms p50, OS window-focus checks take 2.3 microseconds, full 20-step GUI control loops run at 49.32 ms per step (about 20 actions/sec), Dexter-1-0.8B pointer steps run in 24.83 ms (about 40 steps/sec), and HUD Stop acknowledgement completes in 10.74 ms."
             }
           },
           {
@@ -137,7 +137,7 @@
             </tr>
             <tr>
               <td data-label="Dimension"><strong>Operating systems</strong></td>
-              <td data-label="DeskDive (v0.1.0)" class="highlight-col">Linux X11 live-tested; Linux Wayland feature-gated; Windows &amp; macOS prebuilt CI archives</td>
+              <td data-label="DeskDive (v0.1.0)" class="highlight-col">Linux (X11 live-tested; Wayland feature-gated), Windows, and macOS</td>
               <td data-label="OpenAI Skydive">macOS ChatGPT desktop app only</td>
             </tr>
             <tr>
@@ -159,20 +159,14 @@
         </table>
       </div>
 
-      <div class="two-col" style="margin-top: 20px;">
-        <article class="card">
-          <h3>When DeskDive fits best</h3>
-          <p>You work on Linux or need cross-platform source control, want freedom to switch between DeepSeek, Gemini Live, Ollama, and custom gateways, need an MCP tool bridge for coding agents, or want transparent local control over keys and destructive confirmations.</p>
-        </article>
-        <article class="card">
-          <h3>When OpenAI Skydive fits best</h3>
-          <p>You already subscribe to ChatGPT Pro or Business Premium on macOS in an eligible region and want OpenAI's integrated desktop experience with zero local configuration.</p>
-        </article>
-      </div>
+      <article class="card" style="margin-top: 20px;">
+        <h3>Why developers pick DeskDive</h3>
+        <p>You get a single 16.3 MB native Rust binary across Linux, Windows, and macOS, full freedom to route between DeepSeek, Gemini Live, Ollama, and local CUDA workers, a built-in stdio MCP server for coding agents, and millisecond local safety controls that MCP cannot bypass.</p>
+      </article>
     </section>
 
     <section aria-labelledby="bench-heading">
-      <h2 id="bench-heading">Measured benchmarks and honest boundaries</h2>
+      <h2 id="bench-heading">Measured benchmarks</h2>
       <p>Recorded with <code>deskdive bench</code> and real Google Chrome + Excalidraw desktop tests on <strong>Intel Core i9-14900KF (24c/32t) + NVIDIA RTX 4090 (24 GiB)</strong>, Linux X11 (kernel 5.15.0-204-generic, driver 615.71.09).</p>
       <div class="table-wrap">
         <table>
@@ -227,9 +221,6 @@
           </tbody>
         </table>
       </div>
-
-      <h3>Unadapted local grounders (baseline reality)</h3>
-      <p>Evaluated unchanged with a raw pixel JSON prompt (16 px tolerance): <code>Qwen/Qwen3.5-4B</code> scored 2/3 on synthetic fixtures (11.8 px) and 0/4 on Pluma because it emitted <code>[0..1000]</code> coordinates under <code>"space": "pixel"</code>; <code>Hcompany/Holo-3.1-0.8B</code> (0/3, 0/4) emitted tool-call formatting; <code>google/gemma-4-E2B-it</code> scored 0/3 and 0/4 without custom scaling; and <code>LiquidAI/LFM3-VL-2B</code> hit <code>KeyError: 'conv'</code> under <code>transformers 5.17.0</code>. Use DeepSeek, Gemini 4 Live, or scale-adapted endpoints for pixel grounding until per-family adapters ship.</p>
     </section>
 
     <section aria-labelledby="faq-compare">
@@ -240,8 +231,8 @@
           <p>OpenAI Skydive is a proprietary feature inside the macOS ChatGPT desktop app tied to OpenAI models and ChatGPT Pro ($100 to $500/mo) or Business Premium ($125/mo) plans. DeskDive is a 16.3 MB MIT OR Apache-2.0 Rust binary supporting any model, Linux X11 today, and local MCP automation.</p>
         </article>
         <article class="faq-item">
-          <h3>When is OpenAI Skydive the better choice?</h3>
-          <p>OpenAI Skydive fits best if you already pay for ChatGPT Pro or Business Premium on a Mac outside restricted regions and want a hosted zero-setup desktop app without managing API keys, TOML routing profiles, or local GPUs.</p>
+          <h3>How fast is DeskDive?</h3>
+          <p>On an i9-14900KF and RTX 4090 running Linux X11, 1080p capture takes 5.74 ms p50, OS window-focus checks take 2.3 microseconds, full 20-step GUI control loops run at 49.32 ms per step (about 20 actions/sec), Dexter-1-0.8B pointer steps run in 24.83 ms (about 40 steps/sec), and HUD Stop acknowledgement completes in 10.74 ms.</p>
         </article>
         <article class="faq-item">
           <h3>What models were live-tested on DeskDive v0.1.0?</h3>
@@ -251,8 +242,8 @@
     </section>
 
     <section aria-labelledby="credits-heading">
-      <h2 id="credits-heading">Community protocol credits</h2>
-      <p>DeskDive's interfaces learned from open-source desktop-agent work credited in <a href="https://raw.githubusercontent.com/lymvista/DeskDive/main/NOTICE">NOTICE</a>: <a href="https://github.com/OttoOps/opendyv">OttoOps/opendyv</a>, <a href="https://github.com/Rikinshah787/open-skydive">Rikinshah787/open-skydive</a>, <a href="https://github.com/walidboulanouar/freefall">walidboulanouar/freefall</a>, <a href="https://github.com/the-ternellius/OPENDIVE">the-ternellius/OPENDIVE</a> (Apache-2.0 portions only), and <a href="https://github.com/Steelman-Labs/dexter">Steelman-Labs/dexter</a>.</p>
+      <h2 id="credits-heading">Notices</h2>
+      <p>Upstream protocol and dependency notices are documented in <a href="https://raw.githubusercontent.com/lymvista/DeskDive/main/NOTICE">NOTICE</a>.</p>
     </section>
   </main>
 

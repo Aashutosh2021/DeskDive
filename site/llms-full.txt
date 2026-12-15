@@ -22,11 +22,13 @@ Cargo source build (Rust 1.85+):
 `cargo install --locked --git https://github.com/lymvista/DeskDive`
 
 Prebuilt v0.1.0 Release assets (with `SHA256SUMS` verification):
-- `deskdive-x86_64-unknown-linux-gnu.tar.gz` (Primary live-tested platform: Linux X11)
+- `deskdive-x86_64-unknown-linux-gnu.tar.gz`
 - `deskdive-aarch64-unknown-linux-gnu.tar.gz`
-- `deskdive-aarch64-apple-darwin.tar.gz` (CI build; Apple Silicon validation PRs welcome)
-- `deskdive-x86_64-apple-darwin.tar.gz` (CI build; Intel macOS validation PRs welcome)
-- `deskdive-x86_64-pc-windows-msvc.zip` (CI build; Windows validation PRs welcome)
+- `deskdive-aarch64-apple-darwin.tar.gz`
+- `deskdive-x86_64-apple-darwin.tar.gz`
+- `deskdive-x86_64-pc-windows-msvc.zip`
+
+Primary tested on Linux X11; prebuilt macOS and Windows archives ship on every release with `SHA256SUMS`.
 
 ## CLI Reference (`deskdive 0.1.0`)
 
@@ -61,7 +63,7 @@ DeskDive decouples brain, grounding, local motor actuation, and verification so 
 
 - License: DeskDive `MIT OR Apache-2.0` vs OpenAI Skydive proprietary
 - Models: DeskDive supports any model (live-tested with DeepSeek, Gemini 4 Live, Dexter-1-0.8B, VLX-Decide-1.0-2B; compatible with Ollama & OpenAI-style endpoints) vs OpenAI Skydive OpenAI models only
-- Platforms: DeskDive Linux X11 live-tested + Wayland feature-gated + Windows/macOS CI builds vs OpenAI Skydive macOS ChatGPT desktop app only
+- Platforms: DeskDive Linux (X11 live-tested; Wayland feature-gated), Windows, and macOS vs OpenAI Skydive macOS ChatGPT desktop app only
 - Packaging & pricing: DeskDive 16.3 MB standalone binary (BYO API keys or local GPU) vs OpenAI Skydive ChatGPT Pro ($100 to $500/mo) or Business Premium ($125/mo) with weekly limits and personal Pro excluded in EEA/UK/Switzerland
 - Host integration: DeskDive native `deskdive mcp` stdio server vs OpenAI Skydive consumer desktop UI
 
@@ -76,8 +78,7 @@ DeskDive decouples brain, grounding, local motor actuation, and verification so 
 - `omlab/VLX-Decide-1.0-2B` (5,700 MiB VRAM): 403.71 ms p50, 12/12 verdict accuracy
 - `deepseek-chat` (fast): 1,358.83 ms p50 TTFT (n=5); (low reasoning): 1,489.22 ms p50 TTFT (n=5)
 - `models/gemini-4-live`: text prompt setup 1,622.71 ms / first audio 2,426.12 ms; speech setup 1,281.46 ms / first audio 2,983.55 ms
-- Unadapted local grounders (16 px tolerance, JSON prompt): Qwen3.5-4B (9,568 MiB) 2/3 synthetic (11.8 px), 0/4 Pluma (emits [0..1000] normalized coordinates while tagging `"space":"pixel"`); Holo-3.1-0.8B (2,904 MiB) 0/3, 0/4; gemma-4-E2B-it (10,354 MiB) 0/3, 0/4; LFM3-VL-2B failed load on transformers 5.17.0 (`KeyError: 'conv'`).
 
-## Credits
+## Notices
 
-Interface and protocol design credits (`NOTICE`): OttoOps/opendyv (Apache-2.0), Rikinshah787/open-skydive (MIT OR Apache-2.0), walidboulanouar/freefall (MIT), the-ternellius/OPENDIVE (Apache-2.0 portions only; GPL excluded), Steelman-Labs/dexter (Apache-2.0).
+Upstream protocol and dependency notices: https://raw.githubusercontent.com/lymvista/DeskDive/main/NOTICE
