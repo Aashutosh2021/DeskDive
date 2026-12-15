@@ -1,0 +1,640 @@
+//! The only writer of session state. Slow work is polled alongside input and
+//! HUD events. A second operation cannot start until the first one has drained.
+use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::desktop::{InputEvent, InputKind, InputSource};
+use crate::models::{BrainEvent, BrainInput, Ctx, Output, SpeechEvent};
+use crate::overlay::{OverlayEvent, PillState, Scene};
+
+use super::{work::Work, *};
+use SessionState::*;
+
+mod dialogue;
+use dialogue::{Destination, Dialogue, Microphone};
+mod review;
+use review::Pending;
+
+type Job = BoxFuture<'static, (Work, Completion)>;
+
+enum Completion {
+    Prompt(Option<Reply<()>>, Result<BrainInput, ControlError>),
+    Proposed(Destination, Result<(), ControlError>),
+    Rechecked(Destination, Result<Gate, ControlError>),
+    Submitted(Destination, Result<ResultMsg, ControlError>),
+    Observed(Reply<Observation>, Result<Observation, ControlError>),
+    Annotated(
+        Destination,
+        Result<Vec<OverlayShape>, ControlError>,
+        Option<ResultMsg>,
+    ),
+}
+
+pub(super) struct Owner {
+    status: ControlStatus,
+    events: broadcast::Sender<SessionEvent>,
+    job: Option<Job>,
+    last: Option<Observation>,
+    capture_request: CaptureRequest,
+    token: CancellationToken,
+    config: ControlConfig,
+    desktop: Arc<dyn DesktopBackend>,
+    overlay: Arc<dyn Overlay>,
+    audio: Option<Arc<dyn AudioBackend>>,
+    models: ModelBundle,
+    shapes: Vec<OverlayShape>,
+    last_escape: Option<Instant>,
+    pending: Option<Pending>,
+    dialogue: Option<Dialogue>,
+    speech: Option<Microphone>,
+    playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
+}
+
+impl Owner {
+    pub(super) fn new(
+        config: ControlConfig,
+        desktop: Arc<dyn DesktopBackend>,
+        overlay: Arc<dyn Overlay>,
+        audio: Option<Arc<dyn AudioBackend>>,
+        models: ModelBundle,
+    ) -> Self {
+        Self {
+            events: broadcast::channel(256).0,
+            status: ControlStatus {
+                session_id: Uuid::new_v4().to_string(),
+                generation_id: 1,
+                scene_revision: 0,
+                observation_id: None,
+                next_seq: 1,
+                state: Ready,
+                review_id: None,
+            },
+            token: CancellationToken::new(),
+            job: None,
+            last: None,
+            capture_request: config.capture.clone(),
+            config,
+            desktop,
+            overlay,
+            audio,
+            models,
+            shapes: Vec::new(),
+            last_escape: None,
+            pending: None,
+            dialogue: None,
+            speech: None,
+            playback: None,
+        }
+    }
+
+    pub(super) async fn run(
+        mut self,
+        mut controls: mpsc::Receiver<Control>,
+        mut requests: mpsc::Receiver<Request>,
+        inputs: BoxStream<'static, Result<InputEvent, DesktopError>>,
+        hud: BoxStream<'static, Result<OverlayEvent, OverlayError>>,
+    ) {
+        let mut inputs = inputs.fuse();
+        let mut hud = hud.fuse();
+        let mut state = self.status.state;
+        loop {
+            if state != self.status.state {
+                state = self.status.state;
+                let _ = self.events.send(SessionEvent::State(state));
+            }
+            let deadline = self
+                .pending
+                .as_ref()
+                .map(|review| review.prompt.deadline)
+                .or_else(|| self.dialogue.as_ref().map(|brain| brain.deadline));
+            let audio_sink = self
+                .dialogue
+                .as_ref()
+                .filter(|_| self.speech.is_some())
+                .map(|brain| brain.input.clone());
+            tokio::select! {
+                biased;
+                _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
+                    let _ = self.events.send(SessionEvent::Error(if self.pending.is_some() {
+                        "Confirmation expired. The action was cancelled.".into()
+                    } else {
+                        ModelError::DeadlineExceeded.to_string()
+                    }));
+                    let _ = self.interrupt(Paused).await;
+                }
+                Some(input) = inputs.next() => match input {
+                    Ok(event) => self.input(event).await,
+                    Err(_) => { let _ = self.interrupt(Terminated).await; }
+                },
+                Some(event) = hud.next() => match event {
+                    Ok(event) => self.overlay_event(event).await,
+                    Err(_) => { let _ = self.interrupt(Terminated).await; }
+                },
+                control = controls.recv() => match control {
+                    Some(control) => self.control(control).await,
+                    None => break,
+                },
+                result = async { self.playback.as_mut().unwrap().await }, if self.playback.is_some() => {
+                    self.playback = None;
+                    if let Err(error) = result {
+                        let _ = self.events.send(SessionEvent::Error(error.to_string()));
+                        let _ = self.interrupt(Paused).await;
+                    }
+                }
+                (work, completion) = async { self.job.as_mut().unwrap().await }, if self.job.is_some() => {
+                    self.job = None;
+                    self.last = work.last;
+                    self.capture_request = work.capture_request;
+                    self.status.observation_id = self.last.as_ref().map(|o| o.observation_id);
+                    match (work.marker, completion) {
+                        (Some(marker), Completion::Submitted(reply, Ok(receipt))) => {
+                            self.annotate(reply, vec![marker], Some(receipt));
+                        }
+                        (_, completion) => self.complete(completion).await,
+                    }
+                }
+                speech = async {
+                    if let Some(input) = audio_sink {
+                        // We are the only producer. Wait for space for this PCM
+                        // chunk plus the outstanding tool result and its frame.
+                        drop(input.reserve_many(3).await.ok()?);
+                    }
+                    self.speech.as_mut().unwrap().events.next().await
+                },
+                    if self.speech.is_some() && self.pending.is_none() && (self.job.is_none() || self.dialogue.is_some()) => {
+                    self.speech_event(speech).await;
+                }
+                event = async { self.dialogue.as_mut().unwrap().events.next().await },
+                    if self.dialogue.is_some() && self.job.is_none() && self.pending.is_none() && self.playback.is_none() => {
+                    self.brain_event(event).await;
+                }
+                request = requests.recv(), if self.job.is_none() => match request {
+                    Some(Request::Submit(queued_at, envelope, update, reply)) => {
+                        let reply = Destination { queued: queued_at.elapsed(), ..reply.into() };
+                        self.submit(envelope, update, reply).await;
+                    }
+                    Some(Request::Observe(request, reply)) => {
+                        if blocked(self.status.state) {
+                            let _ = reply.send(Err(ControlError::Blocked(self.status.state)));
+                            continue;
+                        }
+                        let mut work = self.work();
+                        self.job = Some(Box::pin(async move {
+                            let result = work.capture(request).await;
+                            (work, Completion::Observed(reply, result))
+                        }));
+                    }
+                    None => break,
+                }
+            }
+        }
+        let _ = self.interrupt(Terminated).await;
+    }
+
+    async fn control(&mut self, control: Control) {
+        match control {
+            Control::Confirm(id, reply) => self.confirm_review(id, reply.into()),
+            Control::Cancel(id, reply) => {
+                let _ = reply.send(self.cancel_review(id).await);
+            }
+            Control::Status(reply) => {
+                let _ = reply.send(Ok(self.status.clone()));
+            }
+            Control::Subscribe(reply) => {
+                let _ = reply.send(Ok(self.events.subscribe()));
+            }
+            Control::Stop(reply) => {
+                let _ = reply.send(self.interrupt(Terminated).await);
+            }
+            Control::BeginEdit(reply) => {
+                let _ = reply.send(self.begin_edit().await);
+            }
+            Control::Resume(reply) => {
+                let _ = reply.send(self.resume().await);
+            }
+            Control::Interrupt(envelope, update, reply) => {
+                self.submit(envelope, update, reply.into()).await;
+            }
+            Control::Command(text, reply) => self.command(text, Some(reply)).await,
+        }
+    }
+
+    async fn overlay_event(&mut self, event: OverlayEvent) {
+        match event {
+            OverlayEvent::StopClicked => {
+                let _ = self.interrupt(Terminated).await;
+            }
+            OverlayEvent::BeginEdit => {
+                let _ = self.begin_edit().await;
+            }
+            OverlayEvent::CancelEdit => {
+                if self.status.state == Editing {
+                    let _ = self.interrupt(Paused).await;
+                }
+            }
+            OverlayEvent::ResumeClicked => {
+                if matches!(self.status.state, Paused | Editing) {
+                    let _ = self.resume().await;
+                }
+            }
+            OverlayEvent::ConfirmClicked(id) => self.confirm_review(id, Destination::default()),
+            OverlayEvent::CancelClicked(id) => {
+                let _ = self.cancel_review(id).await;
+            }
+            OverlayEvent::SubmitCommand(text) => {
+                if self.status.state == Editing {
+                    self.command(text, None).await;
+                }
+            }
+        }
+    }
+
+    async fn input(&mut self, event: InputEvent) {
+        if event.source == InputSource::Synthetic {
+            return;
+        }
+        let takeover = match event.kind {
+            InputKind::Key { key, pressed: true }
+                if key.eq_ignore_ascii_case("Escape") || key.eq_ignore_ascii_case("Esc") =>
+            {
+                if self
+                    .last_escape
+                    .replace(event.at)
+                    .and_then(|last| event.at.checked_duration_since(last))
+                    .is_some_and(|gap| gap <= self.config.double_escape_window)
+                {
+                    self.last_escape = None;
+                    let _ = self.interrupt(Terminated).await;
+                    return;
+                }
+                self.status.state == Reviewing
+            }
+            InputKind::Key { pressed, .. } => pressed,
+            // While reviewing, the user owns the pointer and must reach the Pill.
+            InputKind::Motion { dx, dy } => {
+                self.status.state == Running && dx.hypot(dy) > self.config.deadband_px
+            }
+            InputKind::Button {
+                pressed,
+                on_overlay,
+                ..
+            } => pressed && !on_overlay,
+            InputKind::Scroll { delta } => delta != 0,
+        };
+        if takeover && matches!(self.status.state, Running | Reviewing) {
+            let _ = self.interrupt(Paused).await;
+        }
+    }
+
+    async fn begin_edit(&mut self) -> Result<(), ControlError> {
+        if self.status.state == Terminated {
+            return Err(ControlError::Blocked(Terminated));
+        }
+        self.interrupt(Editing).await
+    }
+
+    async fn resume(&mut self) -> Result<(), ControlError> {
+        if self.status.state == Reviewing {
+            return Err(ControlError::Blocked(Reviewing));
+        }
+        if matches!(self.status.state, Terminated | Paused | Editing) {
+            self.last_escape = None;
+            self.status.state = Ready;
+            self.listen();
+            self.present().await?;
+        }
+        Ok(())
+    }
+
+    fn retire_generation(&mut self) {
+        self.token.cancel();
+        self.dialogue = None;
+        self.speech = None;
+        self.playback = None;
+        self.token = CancellationToken::new();
+        self.status.generation_id += 1;
+    }
+
+    async fn interrupt(&mut self, state: SessionState) -> Result<(), ControlError> {
+        self.retire_generation();
+        self.status.scene_revision += 1;
+        self.status.state = state;
+        self.status.review_id = None;
+        self.pending = None;
+        self.status.observation_id = None;
+        self.last = None;
+        self.shapes.clear();
+        // Poll cancellation while releasing. An in-flight apply may still hold
+        // the backend lock that release_all_inputs needs. A hidden HUD also
+        // needs its paired restore before we present the new state.
+        let job = self.job.take();
+        let (drained, released, flushed) = tokio::join!(
+            async move {
+                match job {
+                    Some(job) => Some(job.await.1),
+                    None => None,
+                }
+            },
+            self.desktop.release_all_inputs(),
+            async {
+                if let Some(audio) = &self.audio {
+                    audio.flush_playback().await?;
+                }
+                Ok::<_, AudioError>(())
+            }
+        );
+        if let Some(completion) = drained {
+            let interrupted = if blocked(state) {
+                ControlError::Blocked(state)
+            } else {
+                ModelError::Cancelled.into()
+            };
+            match completion {
+                Completion::Proposed(reply, _)
+                | Completion::Rechecked(reply, _)
+                | Completion::Submitted(reply, _)
+                | Completion::Annotated(reply, _, _) => {
+                    self.respond(reply, Err(interrupted));
+                }
+                Completion::Prompt(reply, _) => {
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Err(interrupted));
+                    }
+                }
+                Completion::Observed(reply, _) => {
+                    let _ = reply.send(Err(interrupted));
+                }
+            }
+        }
+        if (released.is_err() || flushed.is_err()) && state != Terminated {
+            self.status.state = Paused;
+        }
+        // A replacement command draws Running in its cancellable capture job.
+        if self.status.state != Running {
+            self.present().await?;
+        }
+        released?;
+        flushed?;
+        Ok(())
+    }
+
+    pub(super) fn present(&self) -> BoxFuture<'_, Result<(), OverlayError>> {
+        self.overlay.present(self.scene())
+    }
+
+    fn scene(&self) -> Scene {
+        let pill = match self.status.state {
+            Ready => PillState::Ready,
+            Listening => PillState::Listening,
+            Running => PillState::Running,
+            Paused => PillState::Paused,
+            Editing => PillState::Editing,
+            Reviewing => PillState::Reviewing(self.pending.as_ref().unwrap().prompt.clone()),
+            Terminated => PillState::Terminated,
+        };
+        // The reference rectangle is only used by canvas shapes after a capture.
+        let bounds = self.last.as_ref().map(|o| o.bounds).unwrap_or(Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        });
+        Scene {
+            revision: self.status.scene_revision,
+            bounds,
+            shapes: self.shapes.clone(),
+            pill,
+        }
+    }
+
+    async fn complete(&mut self, completion: Completion) {
+        match completion {
+            Completion::Prompt(reply, result) => {
+                if result.is_err() {
+                    let _ = self.interrupt(Paused).await;
+                }
+                let result = result.map(|input| self.open_brain(input));
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+            }
+            Completion::Proposed(reply, result) => {
+                if result.is_err() {
+                    let _ = self.interrupt(Paused).await;
+                }
+                self.respond(
+                    reply,
+                    result.map(|()| self.nack("Awaiting confirmation on the desktop")),
+                );
+            }
+            Completion::Rechecked(reply, result) => self.rechecked(reply, result).await,
+            Completion::Submitted(reply, result) => {
+                if result.is_err() {
+                    let _ = self.desktop.release_all_inputs().await;
+                }
+                let result = match result {
+                    Err(ControlError::Desktop(DesktopError::StaleObservation(_))) => {
+                        Ok(self.nack("Stale observation"))
+                    }
+                    result => result,
+                };
+                self.respond(reply, result);
+            }
+            Completion::Observed(reply, result) => {
+                let _ = reply.send(result);
+            }
+            Completion::Annotated(reply, result, receipt) => {
+                let result = result.map(|shapes| {
+                    self.shapes = shapes;
+                    self.status.scene_revision += 1;
+                    receipt.unwrap_or_else(|| self.ack())
+                });
+                self.respond(reply, result);
+            }
+        }
+    }
+
+    fn context(&self) -> Ctx {
+        Ctx {
+            session_id: self.status.session_id.clone(),
+            generation_id: self.status.generation_id,
+            deadline: Instant::now() + self.config.model_timeout,
+            cancellation_token: self.token.child_token(),
+        }
+    }
+
+    fn work(&self) -> Work {
+        Work {
+            ctx: self.context(),
+            verify: self.models.verify.clone(),
+            motor: self.models.motor.clone(),
+            continuous: self.models.capabilities.continuous_motor,
+            marker: None,
+            desktop: self.desktop.clone(),
+            overlay: self.overlay.clone(),
+            capture_request: self.capture_request.clone(),
+            last: self.last.clone(),
+        }
+    }
+
+    fn ack(&self) -> ResultMsg {
+        let now = Instant::now();
+        work::executed(
+            Receipt {
+                observation_id: self.status.observation_id.unwrap_or_default(),
+                started_at: now,
+                completed_at: now,
+            },
+            None,
+        )
+    }
+
+    fn nack(&self, reason: &str) -> ResultMsg {
+        ResultMsg::Nack {
+            reason: reason.into(),
+            current_generation: self.status.generation_id,
+            current_revision: self.status.scene_revision,
+        }
+    }
+
+    fn reject(
+        &self,
+        envelope: &Envelope,
+        update: &Update,
+    ) -> Option<Result<ResultMsg, ControlError>> {
+        let status = &self.status;
+        if envelope.session_id != status.session_id
+            || envelope.generation_id != status.generation_id
+        {
+            return Some(Ok(self.nack("Stale session or generation")));
+        }
+        if envelope.scene_revision != status.scene_revision
+            || matches!(update, Update::SceneDelta { base_revision, .. } if *base_revision != status.scene_revision)
+        {
+            return Some(Ok(self.nack("Stale scene revision")));
+        }
+        if envelope.observation_id.is_some() && envelope.observation_id != status.observation_id {
+            return Some(Ok(self.nack("Stale observation")));
+        }
+        if blocked(status.state) && !matches!(update, Update::Ready(Action::Stop)) {
+            return Some(Err(ControlError::Blocked(status.state)));
+        }
+        None
+    }
+
+    async fn submit(&mut self, envelope: Envelope, update: Update, reply: Destination) {
+        if let Some(rejected) = self.reject(&envelope, &update) {
+            self.respond(reply, rejected);
+            return;
+        }
+        if !self.desktop.capabilities().capture
+            && !matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_))
+        {
+            self.respond(
+                reply,
+                Err(DesktopError::Unavailable("No display connected".into()).into()),
+            );
+            return;
+        }
+        self.status.next_seq += 1;
+        if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
+            let state = if matches!(update, Update::Cancelled(_)) {
+                Paused
+            } else {
+                Terminated
+            };
+            let result = self.interrupt(state).await.map(|_| self.ack());
+            self.respond(reply, result);
+            return;
+        }
+        match gate::classify(
+            &update,
+            self.status.next_seq - 1,
+            self.config.review_timeout,
+        ) {
+            Gate::Allow => {}
+            Gate::Block(reason) => {
+                self.respond(reply, Ok(ResultMsg::Failed(reason)));
+                return;
+            }
+            Gate::Review {
+                deadline,
+                review_id,
+            } => {
+                self.propose(update, reply, review_id, deadline);
+                return;
+            }
+        }
+        self.execute(update, reply);
+    }
+
+    fn execute(&mut self, update: Update, reply: Destination) {
+        let entering = self.status.state != Running;
+        self.status.state = Running;
+        if let Some(changes) = canvas::changes(&update) {
+            self.annotate(reply, changes, None);
+            return;
+        }
+        let mut work = self.work();
+        let scene = entering.then(|| self.scene());
+        let ack = self.ack();
+        self.job = Some(Box::pin(async move {
+            let result = async {
+                if let Some(scene) = scene {
+                    work.wait(work.overlay.present(scene)).await?;
+                }
+                if matches!(update, Update::Begin(_) | Update::Delta(_)) {
+                    return Ok(ack);
+                }
+                let feedback = reply.command_id.is_some()
+                    && !matches!(update, Update::Ready(Action::Inspect { .. }));
+                let result = work.execute(update).await?;
+                // Verification already supplies the post-action observation.
+                // Never label the pre-action frame as the Brain's next view.
+                if feedback
+                    && matches!(result, ResultMsg::Executed { .. })
+                    && let Err(failure) = work.after().await
+                {
+                    return Ok(failure);
+                }
+                Ok(result)
+            }
+            .await;
+            (work, Completion::Submitted(reply, result))
+        }));
+    }
+
+    fn annotate(
+        &mut self,
+        reply: Destination,
+        changes: Vec<OverlayShape>,
+        receipt: Option<ResultMsg>,
+    ) {
+        if !changes.iter().all(canvas::valid) {
+            self.respond(
+                reply,
+                Err(ControlError::InvalidRequest("Invalid canvas shape".into())),
+            );
+            return;
+        }
+        let mut scene = self.scene();
+        scene.revision += 1;
+        if changes.is_empty() {
+            scene.shapes.clear();
+        }
+        scene.shapes.extend(changes);
+        let mut work = self.work();
+        self.job = Some(Box::pin(async move {
+            let result = async {
+                if !scene.shapes.is_empty() {
+                    scene.bounds = work.before().await?.bounds;
+                }
+                work.wait(work.overlay.present(scene.clone())).await?;
+                Ok(scene.shapes)
+            }
+            .await;
+            (work, Completion::Annotated(reply, result, receipt))
+        }));
+    }
+}

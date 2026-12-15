@@ -1,0 +1,184 @@
+use super::*;
+use crate::ui_copy::*;
+
+impl PillState {
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Ready => STATUS_READY,
+            Self::Listening => STATUS_LISTENING,
+            Self::Running => STATUS_RUNNING,
+            Self::Paused => STATUS_PAUSED,
+            Self::Editing => STATUS_EDITING,
+            Self::Reviewing(_) => STATUS_REVIEWING,
+            Self::Terminated => STATUS_TERMINATED,
+        }
+    }
+
+    pub fn countdown(&self, now: Instant) -> Option<String> {
+        let Self::Reviewing(prompt) = self else {
+            return None;
+        };
+        let remaining = prompt.deadline.saturating_duration_since(now);
+        let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+        Some(FMT_AUTO_CANCEL.replace("{}", &seconds.to_string()))
+    }
+}
+
+/// The surface bounds are global. Hit regions are local to the Pill, in pixels.
+/// Painting and interaction use the same layout, including on narrow displays.
+#[derive(Debug, Clone)]
+pub struct PillLayout {
+    pub bounds: Rect,
+    pub orb: Rect,
+    pub editor: Option<Rect>,
+    pub stop: Option<Rect>,
+    pub resume: Option<Rect>,
+    pub confirm: Option<Rect>,
+    pub cancel: Option<Rect>,
+    pub(super) status: Rect,
+}
+
+impl PillLayout {
+    pub fn new(scene: &Scene, workspace: Rect) -> Self {
+        let paused = scene.pill == PillState::Paused;
+        let review = matches!(scene.pill, PillState::Reviewing(_));
+        let stopped = scene.pill == PillState::Terminated;
+        let width = match &scene.pill {
+            PillState::Reviewing(_) => 656,
+            PillState::Paused => 672,
+            PillState::Terminated => 148,
+            _ => 512,
+        }
+        .min(workspace.width);
+        // Keep the countdown and review summary on their own rows if the
+        // controls would crowd them out. Paused has the longest status label.
+        let stacked = !stopped && (width < 460 || ((review || paused) && width < 600));
+        let height = match (review, stacked) {
+            (true, true) => 120,
+            (true, false) => 76,
+            (false, true) => 98,
+            (false, false) => 56,
+        };
+        // Scene bounds describe the last capture and can be 1x1 before a
+        // command or after interruption. Dock the Pill to the workspace.
+        let bounds = Rect {
+            x: workspace
+                .x
+                .saturating_add_unsigned((workspace.width - width) / 2),
+            y: workspace
+                .y
+                .saturating_add_unsigned(18.min(workspace.height.saturating_sub(height))),
+            width,
+            height,
+        };
+        let mut edge = width as i32 - 10;
+        let mut control = |w: i32| {
+            edge -= w;
+            let rect = Rect {
+                x: edge,
+                y: if stacked {
+                    height as i32 - 46
+                } else {
+                    (height as i32 - 36) / 2
+                },
+                width: w as u32,
+                height: 36,
+            };
+            edge -= 8;
+            rect
+        };
+        let stop = (!stopped).then(|| control(76));
+        let cancel = review.then(|| control(74));
+        let confirm = review.then(|| control(88));
+        let resume = paused.then(|| control(84));
+        let orb = Rect {
+            x: 8,
+            y: if stacked {
+                if review { 19 } else { 8 }
+            } else {
+                (height as i32 - 36) / 2
+            },
+            width: 32,
+            height: 36,
+        };
+        let mut status = Rect {
+            x: 44,
+            y: 0,
+            width: if stacked {
+                width.saturating_sub(54)
+            } else {
+                (edge - 44).max(0) as u32
+            },
+            height: if stacked { 52 } else { height },
+        };
+        let editor = if review || stopped {
+            None
+        } else if stacked {
+            Some(Rect {
+                x: 10,
+                y: height as i32 - 46,
+                width: (edge - 10).max(0) as u32,
+                height: 36,
+            })
+        } else {
+            let label = if paused {
+                194
+            } else if scene.pill == PillState::Editing {
+                148
+            } else {
+                84
+            };
+            status.width = label.min(status.width.saturating_sub(104));
+            let x = status.x + status.width as i32 + 8;
+            Some(Rect {
+                x,
+                y: 10,
+                width: (edge - x).max(0) as u32,
+                height: 36,
+            })
+        };
+        Self {
+            bounds,
+            orb,
+            editor,
+            stop,
+            resume,
+            confirm,
+            cancel,
+            status,
+        }
+    }
+
+    pub fn hit_test(
+        &self,
+        state: &PillState,
+        x: i32,
+        y: i32,
+        now: Instant,
+    ) -> Option<OverlayEvent> {
+        use OverlayEvent::*;
+        if x < 0 || y < 0 || x as u32 >= self.bounds.width || y as u32 >= self.bounds.height {
+            return None;
+        }
+        let hit = |r: Option<Rect>| r.is_some_and(|rect| rect.contains(x, y));
+        if hit(self.stop) {
+            return Some(StopClicked);
+        }
+        if let PillState::Reviewing(p) = state {
+            if hit(self.cancel) || (hit(self.confirm) && p.deadline <= now) {
+                return Some(CancelClicked(p.review_id));
+            }
+            if hit(self.confirm) {
+                return Some(ConfirmClicked(p.review_id));
+            }
+            return None;
+        }
+        if hit(self.resume) || (self.orb.contains(x, y) && *state == PillState::Paused) {
+            return Some(ResumeClicked);
+        }
+        if *state != PillState::Terminated && (hit(self.editor) || self.orb.contains(x, y)) {
+            return Some(BeginEdit);
+        }
+        None
+    }
+}

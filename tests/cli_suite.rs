@@ -1,0 +1,538 @@
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_deskdive");
+
+#[test]
+fn help_describes_all_four_commands_and_their_options() {
+    for (args, options) in [
+        (vec!["--help"], vec!["run", "doctor", "bench", "mcp"]),
+        (
+            vec!["run", "--help"],
+            vec!["--config", "--prompt", "--text-only", "--headless"],
+        ),
+        (vec!["doctor", "--help"], vec!["--config", "--json"]),
+        (
+            vec!["bench", "--help"],
+            vec!["--config", "--output", "--json"],
+        ),
+        (vec!["mcp", "--help"], vec!["--config", "--print-config"]),
+    ] {
+        let output = Command::new(BIN).args(&args).output().unwrap();
+        assert!(output.status.success());
+        let help = String::from_utf8(output.stdout).unwrap();
+        let examples = help.split_once("EXAMPLES").expect("missing examples").1;
+        assert!(
+            (2..=3).contains(
+                &examples
+                    .lines()
+                    .filter(|s| s.trim().starts_with("deskdive "))
+                    .count()
+            )
+        );
+        assert!(help.contains("https://lymvista.github.io/DeskDive/"));
+        assert!(!help.contains("--demo"));
+        for option in options {
+            assert!(help.contains(option), "Missing {option} in {args:?}");
+        }
+    }
+}
+
+#[test]
+fn mcp_config_preserves_arguments_and_never_opens_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir
+        .path()
+        .join(format!("Desk Dive{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(BIN, &exe).unwrap();
+    let config = dir.path().join("custom profile.toml");
+    let output = Command::new(&exe)
+        .args(["mcp", "--print-config", "--config"])
+        .arg(&config)
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env_remove("DISPLAY")
+        .env("ANTHROPIC_BASE_URL", "https://private.invalid")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({"mcp":{"servers":{"deskdive":{
+            "type":"local","command":[exe.canonicalize().unwrap(), "mcp", "--config", config]
+        }}}})
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn usage_and_runtime_errors_have_distinct_exit_codes() {
+    let usage = Command::new(BIN).arg("bench").output().unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(usage.stdout.is_empty());
+    let failure = Command::new(BIN)
+        .args(["bench", "--output", "ignored", "--config", "absent.toml"])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(failure.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_probes_endpoint_and_credentials_even_without_a_display() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/deskdive");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("env"), "export CUSTOM_TEST_KEY='file-sentinel'\n").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = dir.join("models.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+[routing]
+speech = "disabled"
+brain = "local"
+motor = "direct"
+verify = "os"
+[profiles.local]
+adapter = "openai-compat"
+api_key_env = "CUSTOM_TEST_KEY"
+endpoint = "http://{}/v1/private-path"
+"#,
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(BIN)
+        .args(["doctor", "--config"])
+        .arg(config)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("DISPLAY")
+        .env_remove("CUSTOM_TEST_KEY")
+        .env("DEEPSEEK_API_KEY", "shell-sentinel")
+        .env_remove("GEMINI_API_KEY")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!report.contains('\x1b'));
+    let lines: Vec<_> = report.lines().collect();
+    for pair in lines.windows(2) {
+        if pair[0].starts_with("[missing]") || pair[0].starts_with("[failed]") {
+            assert!(
+                pair[1].trim().starts_with("Fix: "),
+                "no fix under {}",
+                pair[0]
+            );
+        }
+    }
+    for name in [
+        "DISPLAY",
+        "arecord",
+        "aplay",
+        "engine/dexter/.venv",
+        "engine/vlx/.venv",
+        "nvidia-smi",
+        "DEEPSEEK_API_KEY present",
+        "CUSTOM_TEST_KEY present",
+        "GEMINI_API_KEY missing",
+        "TCP reachable",
+    ] {
+        assert!(report.contains(name), "Missing {name}");
+    }
+    for value in ["file-sentinel", "shell-sentinel", "private-path"] {
+        assert!(!report.contains(value) && !stderr.contains(value));
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn json_doctor_keeps_machine_output_clean_and_suggests_single_line_fixes() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("offline.toml");
+    std::fs::write(
+        &file,
+        "[routing]\nspeech='disabled'\nbrain='disabled'\nmotor='direct'\nverify='os'\n",
+    )
+    .unwrap();
+    let output = Command::new(BIN)
+        .args(["doctor", "--json", "--config"])
+        .arg(file)
+        .env("HOME", home.path())
+        .env_remove("DISPLAY")
+        .env("DEEPSEEK_API_KEY", "private-sentinel")
+        .env_remove("GEMINI_API_KEY")
+        .env("RUST_LOG", "trace")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("private-sentinel"));
+        assert!(!stream.contains(&0x1b));
+    }
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"], "issues");
+    let checks = result["checks"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["name"] == "DISPLAY" && c["ok"] == false)
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["name"] == "DEEPSEEK_API_KEY" && c["ok"] == true)
+    );
+    let suggestions = result["next_steps"].as_array().unwrap();
+    for check in checks {
+        assert!(check["name"].is_string() && check["detail"].is_string());
+        if check["ok"].as_bool().unwrap() {
+            assert!(check["fix"].is_null());
+        } else {
+            let fix = check["fix"].as_str().unwrap();
+            assert!(!fix.is_empty() && !fix.contains(['\n', '\r']));
+            assert!(suggestions.contains(&check["fix"]));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct Display(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Display {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn isolated_display() -> Option<(Display, Command)> {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+    // xvfb-run merges the two output streams on some distributions.
+    let server = Command::new("Xvfb")
+        .args([
+            "-displayfd",
+            "1",
+            "-nolisten",
+            "tcp",
+            "-screen",
+            "0",
+            "800x480x24",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    if matches!(&server, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        eprintln!("Skipping the isolated X11 check because Xvfb is unavailable.");
+        return None;
+    }
+    let mut display = Display(server.unwrap());
+    let mut number = String::new();
+    BufReader::new(display.0.stdout.take().unwrap())
+        .read_line(&mut number)
+        .unwrap();
+    let mut command = Command::new(BIN);
+    command.env(
+        "DISPLAY",
+        format!(":{}", number.trim().parse::<u16>().unwrap()),
+    );
+    Some((display, command))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_binary_reserves_every_stdout_line_for_json_rpc() {
+    use std::{io::Write, process::Stdio};
+    let Some((_display, mut bin)) = isolated_display() else {
+        return;
+    };
+    let mut child = bin
+        .arg("mcp")
+        .env("RUST_LOG", "trace")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"max_size":[80,48]}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"session_status"}}
+"#).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("MCP"), "Expected tracing on stderr");
+    let frames: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 4);
+    for (index, response) in frames.iter().enumerate() {
+        assert_eq!(response["jsonrpc"], "2.0");
+        assert_eq!(response["id"], index + 1);
+    }
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "deskdive");
+    assert!(
+        frames[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "desktop_act")
+    );
+    assert_eq!(frames[2]["result"]["structuredContent"]["width"], 80);
+    assert_eq!(frames[3]["result"]["structuredContent"]["state"], "ready");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bench_writes_real_capture_reports_and_only_runs_gui_when_requested() {
+    for gui in [false, true] {
+        // A provisioned Xvfb can include a real window manager. Never opt in
+        // to actuating on the caller's display based on DISPLAY alone.
+        let (_display, mut command, width) = if let Ok(pid) = std::env::var("DESKDIVE_XVFB_PID") {
+            let pid = pid.parse::<u32>().unwrap();
+            let display = std::env::var("DISPLAY").unwrap();
+            let number = display.strip_prefix(':').unwrap().parse::<u16>().unwrap();
+            assert_ne!(number, 0);
+            let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).unwrap();
+            assert_eq!(lock.trim().parse::<u32>().unwrap(), pid);
+            assert_eq!(
+                std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .unwrap()
+                    .trim(),
+                "Xvfb"
+            );
+            (None, Command::new(BIN), 1280)
+        } else {
+            let Some((display, command)) = isolated_display() else {
+                return;
+            };
+            (Some(display), command, 800)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("reports");
+        command.args(["bench", "--json", "--output"]).arg(&out);
+        if gui {
+            command.arg("--gui");
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let samples = std::fs::read_to_string(out.join("samples.jsonl")).unwrap();
+        let rows: Vec<serde_json::Value> = samples
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["metric"] == "capture"
+                    && r["width"] == width
+                    && r["latency_ms"].is_number())
+                .count(),
+            20
+        );
+        let tasks: Vec<_> = rows.iter().filter(|r| r["metric"] == "os_gui_20").collect();
+        if gui {
+            assert_eq!(tasks.len(), 20);
+            assert!(tasks.iter().all(|t| t["status"] == "passed"), "{tasks:?}");
+        } else {
+            assert_eq!(tasks[0]["status"], "skipped");
+        }
+        assert!(
+            std::fs::read_to_string(out.join("summary.csv"))
+                .unwrap()
+                .contains("p95_ms")
+        );
+        let summary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(out.join("summary.json")).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+            summary
+        );
+        assert!(
+            summary
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["metric"] == "capture" && r["passed"] == 20)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn run_text_prompt_without_a_display_waits_for_the_reply_at_eof() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("routes.toml");
+    std::fs::write(
+        &file,
+        format!(
+            r#"
+[routing]
+speech = "mic"
+brain = "chat"
+motor = "direct"
+verify = "os"
+[profiles.mic]
+adapter = "openai-stt"
+api_key_env = "MISSING_MIC_KEY"
+[profiles.chat]
+adapter = "openai-compat"
+endpoint = "http://{}/v1"
+"#,
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let mut client = BufReader::new(listener.accept().await.unwrap().0);
+        let mut size = None;
+        loop {
+            let mut field = String::new();
+            assert!(client.read_line(&mut field).await.unwrap() > 0);
+            if field == "\r\n" {
+                break;
+            }
+            if let Some(value) = field.to_lowercase().strip_prefix("content-length: ") {
+                size = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut body = vec![0; size.unwrap()];
+        client.read_exact(&mut body).await.unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["messages"][0]["content"], "hello");
+        let stream = concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"I am \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ready.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        );
+        client.write_all(stream.as_bytes()).await.unwrap();
+    });
+    let child = tokio::process::Command::new(BIN)
+        .kill_on_drop(true)
+        .args([
+            "run",
+            "--text-only",
+            "--headless",
+            "--prompt",
+            "hello",
+            "--config",
+        ])
+        .arg(file)
+        .env_remove("DISPLAY")
+        .env_remove("MISSING_MIC_KEY")
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(8), child)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    server.await.unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "I am ready."
+    );
+}
+
+#[test]
+fn invalid_config_is_rejected_before_initialization_on_every_command() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("invalid.toml");
+    std::fs::write(
+        &path,
+        "[routing]\nbrain = 'private-sentinel'\nunknown = true\n",
+    )
+    .unwrap();
+    for command in ["run", "bench", "mcp", "doctor"] {
+        let mut child = Command::new(BIN);
+        child.args([command, "--config"]).arg(&path);
+        if command == "bench" {
+            child.arg("--output").arg(root.path().join("reports"));
+        }
+        let result = child.output().unwrap();
+        assert!(!result.status.success() && result.stdout.is_empty());
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(error.contains("Routing TOML error") && !error.contains("private-sentinel"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
+    use std::{io::Write, process::Stdio};
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .env_remove("DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_observe"}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_act","arguments":{"action":"clear"}}}
+"#).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let frames: Vec<serde_json::Value> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0]["result"]["serverInfo"]["name"], "deskdive");
+    for frame in &frames[1..] {
+        assert_eq!(frame["error"]["code"], -32000);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn quit_exits_while_the_input_pipe_is_still_open() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new(BIN)
+        .args(["run", "--headless", "--text-only"])
+        .kill_on_drop(true)
+        .env_remove("DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"Quit\n").await.unwrap();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(4), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+}
