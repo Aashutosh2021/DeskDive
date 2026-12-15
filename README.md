@@ -17,7 +17,7 @@
 <p>
   <a href="https://github.com/lymvista/DeskDive/releases/tag/v0.1.0"><img alt="Release v0.1.0" src="https://img.shields.io/badge/release-v0.1.0-D94E28?style=flat-square"></a>
   <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-111214?style=flat-square"></a>
-  <img alt="Rust 1.85+" src="https://img.shields.io/badge/rust-16.3%20MB%20binary-111214?style=flat-square">
+  <img alt="Rust 1.89+" src="https://img.shields.io/badge/rust-16.3%20MB%20binary-111214?style=flat-square">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20|%20macOS%20|%20Windows-555555?style=flat-square">
   <a href="skills/deskdive/SKILL.md"><img alt="MCP stdio server" src="https://img.shields.io/badge/MCP-stdio%20server-111214?style=flat-square"></a>
 </p>
@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/inst
 irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex
 ```
 
-**From source (Rust 1.85+)**
+**From source (Rust 1.89+)**
 
 ```sh
 cargo install --locked --git https://github.com/lymvista/DeskDive

@@ -1,34 +1,65 @@
 # Contributing to DeskDive
 
-Thanks for wanting to help improve DeskDive.
+## Pull requests
 
-## Before writing code
+Keep each PR focused on one concern. Open an issue before adding a backend,
+introducing a config format, or changing a protocol. Link every PR in a series
+to the same issue.
 
-Open an issue first to align on bug reports, Windows or macOS hardware verification, model adapters, or protocol changes before opening a pull request. Unsolicited, mass-generated pull requests without reproduction steps or local verification will be closed.
+## Architecture
 
-Especially welcome right now:
-- Live hardware verification reports and fixes on **Windows** and **macOS** (both cross-compile cleanly in Rust; primary live X11 tests run on Linux today).
-- Linux **Wayland** feature-gated desktop and overlay work.
-- Grounding coordinate calibration fixes and new local/cloud model profiles tested against `deskdive bench --output runs/`.
+- Implement desktop, HUD, and audio changes behind [`DesktopBackend`](src/desktop/mod.rs),
+  [`Overlay`](src/overlay/mod.rs), and [`AudioBackend`](src/audio/mod.rs).
+  Keep model adapters behind [`Brain`, `Motor`, and `Verify`](src/models/mod.rs).
+- Keep platform code in target-specific modules. Gate Wayland and compositor
+  support behind `--features wayland`. Report unsupported capabilities in
+  `Capabilities` and `deskdive doctor`.
+- Keep the default release build near 16 MB as a single binary. Record the
+  release-size impact of new dependencies in the PR.
 
-## Development requirements
+## Safety and protocols
 
-Run the full local suite before submitting a pull request:
+- Physical mouse or keyboard input must let the user take over immediately.
+  HUD `Stop` and double-Escape must release held inputs. Leave `input_injection`
+  unavailable on backends that cannot demonstrate both guarantees.
+- Destructive actions require a physical click on `Confirm` in the local HUD.
+  MCP requests, model output, and synthetic input must never bypass this gate.
+- Exclude the HUD from screenshots and restore it after capture, including on
+  error or cancellation.
+- `deskdive mcp` owns stdin and stdout. Write only newline-delimited JSON-RPC
+  to stdout, send diagnostics to stderr, and never prompt on a TTY.
+- External command backends are opt-in through validated local TOML. Pass
+  arguments as argv arrays and forbid `sh -c` interpolation. Bound execution
+  time, reap child processes, and use environment variable names for credentials.
+
+## Verification
+
+Use Rust 1.89 or newer. Run these checks for your platform before submitting.
 
 ```sh
-cargo test --locked
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
-```
-
-If you touch shell installers or Python CUDA workers:
-
-```sh
+cargo test --locked
 sh -n scripts/install.sh
 ```
 
-Please include exact hardware/OS details and the command outputs you observed. Never commit API keys, model weights, virtual environments, or screen recordings.
+On Linux, use Xvfb for the tests and check the Wayland feature build as well.
+
+```sh
+cargo clippy --locked --all-targets --features wayland -- -D warnings
+xvfb-run -a cargo test --locked
+xvfb-run -a cargo test --locked --features wayland
+```
+
+Report the OS, hardware or compositor, and observed results for real desktop
+testing. Include commands and results for automated tests, mocks, builds, and
+lints, and say what remains unverified. AI-assisted PRs are welcome. Briefly
+disclose the assistance and have a human review the full diff line by line
+before submitting. Never commit API keys, model weights, virtual environments,
+or screen recordings.
 
 ## Licensing
 
-DeskDive is dual-licensed under `MIT OR Apache-2.0`. Contributions are accepted under those same terms, and all third-party dependencies must remain license-compatible (no GPL code in the main crate).
+Contributions are licensed under `MIT OR Apache-2.0`. Keep direct and transitive
+dependencies compatible with both licenses and exclude GPL and AGPL dependencies.
+The core binary must run without Python or Node.js.

@@ -186,11 +186,17 @@ where
                 });
             }
         },
-        move |error| {
-            let _ = failed.try_send(AudioError::Capture(error.to_string()));
-        },
+        move |error| report_capture_error(error, &failed),
         None,
     )
+}
+
+fn report_capture_error(error: cpal::Error, failed: &mpsc::Sender<AudioError>) {
+    if error.kind() == cpal::ErrorKind::Xrun {
+        tracing::debug!("Ignoring transient audio capture xrun: {error}");
+        return;
+    }
+    let _ = failed.try_send(AudioError::Capture(error.to_string()));
 }
 
 impl Player {
@@ -269,4 +275,25 @@ fn output<T: SizedSample + FromSample<f32>>(
         },
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_ignores_xruns_and_reports_device_loss() {
+        let (failed, mut errors) = mpsc::channel(1);
+
+        report_capture_error(cpal::ErrorKind::Xrun.into(), &failed);
+        assert_eq!(
+            errors.try_recv().unwrap_err(),
+            mpsc::error::TryRecvError::Empty
+        );
+
+        let error = cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable);
+        let message = error.to_string();
+        report_capture_error(error, &failed);
+        assert!(matches!(errors.try_recv(), Ok(AudioError::Capture(error)) if error == message));
+    }
 }
