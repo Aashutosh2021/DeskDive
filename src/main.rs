@@ -99,6 +99,14 @@ enum Command {
         #[arg(long)]
         print_config: bool,
     },
+    /// Register this executable's KDE desktop entry for KWin Wayland permissions.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    #[command(after_help = examples!("register", "register --overwrite"))]
+    Register {
+        /// Update an existing deskdive.desktop entry instead of refusing.
+        #[arg(long)]
+        overwrite: bool,
+    },
 }
 
 impl Cli {
@@ -307,7 +315,7 @@ fn linux_desktop(command: &Command) -> Result<Arc<dyn DesktopBackend>, Error> {
         tracing::info!("{session} session ({how})");
     }
     match desktop::platform_desktop() {
-        // The same courtesy once the backend was actually tried: no `grim`, a
+        // The same courtesy once the backend was actually tried: no capture helper, a
         // compositor that went away, or a build without Wayland.
         Err(e) if optional_display && !explicit && needs_wayland(&outcome) => {
             tracing::warn!("{e}. Desktop actions are unavailable.");
@@ -329,6 +337,12 @@ async fn execute(cli: Cli) -> Result<(), Error> {
         if let Some(session) = cli.session {
             deskdive::session::set_requested(session);
         }
+    }
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    if let Command::Register { overwrite } = &cli.command {
+        let path = deskdive::desktop::kwin::register_current(*overwrite)?;
+        println!("Registered KWin desktop entry at {}", path.display());
+        return Ok(());
     }
     if let Command::Doctor { json } = cli.command {
         return doctor::run(cli.routes(), json).await;
@@ -384,6 +398,8 @@ async fn execute(cli: Cli) -> Result<(), Error> {
             result?;
         }
         Command::Doctor { .. } => unreachable!(),
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        Command::Register { .. } => unreachable!(),
     }
     Ok(())
 }

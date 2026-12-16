@@ -167,25 +167,50 @@ fn extensions(report: &mut Report) {
 #[cfg(target_os = "linux")]
 async fn wayland_display(report: &mut Report) -> Result<(), super::Error> {
     use deskdive::session::Session;
-    let fix = "install grim: pacman -S grim, apt install grim or dnf install grim";
-    let observed = match deskdive::desktop::desktop_for(Session::Wayland) {
-        Ok(desktop) => desktop.observe(CaptureRequest::default()).await,
-        Err(e) => Err(e),
+    #[cfg(feature = "wayland")]
+    {
+        use deskdive::desktop::wayland::CaptureTool;
+        if CaptureTool::detect() == CaptureTool::KWin {
+            let registration = deskdive::desktop::kwin::inspect_current();
+            report.check(
+                "KWin desktop entry",
+                registration.ok,
+                registration.detail,
+                registration.fix.unwrap_or_default(),
+            );
+        }
+    }
+    let fix = "install a Wayland capture tool (grim on wlroots, or spectacle on KDE Plasma); on KDE run deskdive register";
+    let desktop = match deskdive::desktop::desktop_for(Session::Wayland) {
+        Ok(desktop) => desktop,
+        Err(e) => {
+            report.check("Wayland capture", false, e.to_string(), fix);
+            return Ok(());
+        }
     };
-    let obs = match observed {
+    let obs = match desktop.observe(CaptureRequest::default()).await {
         Ok(obs) => obs,
         Err(e) => {
             report.check("Wayland capture", false, e.to_string(), fix);
             return Ok(());
         }
     };
-    report.check("Wayland capture", true, "via grim", "");
+    let via = desktop.capture_backend().unwrap_or("Wayland capture");
+    report.check("Wayland capture", true, format!("via {via}"), "");
     for m in &obs.monitors {
         let b = m.bounds;
         report.check(
             format!("Monitor {}", m.id),
             true,
-            format!("{}x{} at ({}, {})", b.width, b.height, b.x, b.y),
+            format!(
+                "{}x{} at ({}, {}) · {:.2}x{}",
+                b.width,
+                b.height,
+                b.x,
+                b.y,
+                m.scale_factor,
+                if m.primary { " primary" } else { "" }
+            ),
             "",
         );
     }

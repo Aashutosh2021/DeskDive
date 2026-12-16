@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 mod driver;
 pub mod fake;
 mod geometry;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod kwin;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -107,6 +109,10 @@ pub trait DesktopBackend: Send + Sync {
     fn events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
     fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>>;
     fn capabilities(&self) -> Capabilities;
+    /// Name of the capture helper, when one is used, for diagnostics.
+    fn capture_backend(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
