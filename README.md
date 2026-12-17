@@ -213,5 +213,5 @@ Moving the physical mouse past the deadband or pressing any key pauses execution
 
 - Website & comparison page: [lymvista.github.io/DeskDive](https://lymvista.github.io/DeskDive/) · [AI crawler index `llms.txt`](llms.txt)
 - Upstream protocol & model credits: [NOTICE](NOTICE) · [THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES)
-- Contributing & vulnerability reporting: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
+- Contributing, governance & security: [CONTRIBUTING.md](CONTRIBUTING.md) · [GOVERNANCE.md](GOVERNANCE.md) (macOS, Wayland, and Windows collaborators welcome) · [SECURITY.md](SECURITY.md)
 - License: Dual-licensed under [`MIT`](LICENSE-MIT) OR [`Apache-2.0`](LICENSE-APACHE).

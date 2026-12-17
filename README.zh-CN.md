@@ -211,5 +211,5 @@ DeskDive 是原生 Rust 编写的 OpenAI Skydive 开源替代方案，把桌面�
 
 - [在线主页与对比说明](https://lymvista.github.io/DeskDive/) · [AI 索引 `llms.txt`](llms.txt)
 - [上游协议与模型致谢 `NOTICE`](NOTICE) · [第三方依赖许可 `THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES)
-- [参与贡献 `CONTRIBUTING.md`](CONTRIBUTING.md) · [安全声明 `SECURITY.md`](SECURITY.md)
+- [参与贡献 `CONTRIBUTING.md`](CONTRIBUTING.md) · [社区治理与平台维护者 `GOVERNANCE.md`](GOVERNANCE.md)（欢迎 macOS、Wayland 与 Windows 实机开发者共同维护） · [安全声明 `SECURITY.md`](SECURITY.md)
 - 开源许可采用 [`MIT`](LICENSE-MIT) OR [`Apache-2.0`](LICENSE-APACHE) 双许可
