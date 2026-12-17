@@ -78,6 +78,27 @@ Prebuilt `v0.2.0` archives published on GitHub Releases:
 
 Primary tested on Linux X11; prebuilt macOS and Windows archives ship on every release with `SHA256SUMS`.
 
+### macOS display capture
+
+The source build uses ScreenCaptureKit on macOS 14 and later. Older systems
+use Quartz. Build with the macOS 14 SDK or newer. The Objective-C bridge
+defaults to a macOS 11.0 deployment target, matching the release workflow.
+If you set `MACOSX_DEPLOYMENT_TARGET`, keep it below 14.0 to retain the
+runtime fallback. The upstream v0.2.0 downloads predate this change.
+
+With two extended displays connected and screen recording permission granted,
+leave a window visible and run the live tests from the repository root. They
+check each display, the combined desktop and incomplete HUD exclusion
+without writing screenshots to disk.
+
+```sh
+cargo test --locked --lib screen_capture_kit_ -- --ignored --test-threads=1
+```
+
+If a display disappears or ScreenCaptureKit cannot identify every requested
+HUD window, capture fails to avoid stale coordinates or a visible HUD.
+Request a fresh observation with `monitor_id` to capture one display.
+
 ### Run and connect
 
 1. Save API keys locally outside git, or point [`deskdive.example.toml`](deskdive.example.toml) at Ollama or any OpenAI-compatible endpoint:
