@@ -2040,6 +2040,22 @@ async fn deadline_cancels_a_stalled_backend_and_releases_held_inputs() {
     assert!(io.applied.lock().unwrap().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_wait_action_cannot_outlive_the_action_deadline() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    let result = submit(
+        &control,
+        Update::Ready(Action::Wait(Duration::from_secs(120))),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ControlError::Model(ModelError::DeadlineExceeded))
+    ));
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn keyboard_takeover_preempts_a_stalled_canvas_update() {
     let io = Arc::new(Harness::default());
